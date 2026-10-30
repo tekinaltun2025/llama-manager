@@ -1,0 +1,75 @@
+import axios from 'axios';
+
+const api = axios.create({ baseURL: '/api' });
+
+// Models API
+export const modelsApi = {
+  list: () => api.get('/models'),
+};
+
+// GGUF API (MODÜL A)
+export const ggufApi = {
+  listWithMeta: () => api.get('/gguf/models'),
+  hfSearch: (query, authors, limit) =>
+    api.post('/gguf/hf/search', { query, authors, limit }),
+  hfRepoFiles: (modelId) => api.get(`/gguf/hf/repo/${encodeURIComponent(modelId)}`),
+  startDownload: (modelId, filename, targetDir) =>
+    api.post('/gguf/download', { model_id: modelId, filename, target_dir: targetDir }),
+  listDownloads: () => api.get('/gguf/downloads'),
+  pauseDownload: (downloadId) => api.post(`/gguf/downloads/${downloadId}/pause`),
+  cancelDownload: (downloadId) => api.post(`/gguf/downloads/${downloadId}/cancel`),
+  getMetadata: (filename) => api.get(`/gguf/metadata/${filename}`),
+};
+
+// Hardware API
+export const hardwareApi = {
+  metrics: () => api.get('/hardware/metrics'),
+};
+
+// Runner API (MODÜL B)
+export const runnerApi = {
+  load: (model_name, params) => api.post('/runner/load', { model_name, params }),
+  // RunnerControl bu adları kullanıyor; aynı uçlara alias.
+  loadModel: (model_name, params) => api.post('/runner/load', { model_name, params }),
+  previewCommand: (model_name, params) =>
+    api.post('/runner/preview', { model_name, params }),
+  unload: (model_name) => api.post(`/runner/unload/${model_name}`),
+  unloadModel: (model_name) => api.post(`/runner/unload/${model_name}`),
+  listActive: () => api.get('/runner/active'),
+  getLogs: (model_name, lines = 100) =>
+    api.get(`/runner/logs/${model_name}`, { params: { lines } }),
+  listPresets: () => api.get('/runner/presets'),
+  savePreset: (name, { params }) =>
+    api.post('/runner/presets', { name, params }),
+  getPreset: (name) => api.get(`/runner/presets/${name}`),
+  deletePreset: (name) => api.delete(`/runner/presets/${name}`),
+  loadFromPreset: (preset_name, model_name) =>
+    api.post(`/runner/load-from-preset/${preset_name}`, { model_name }),
+};
+
+// Chat API
+export const chatApi = {
+  chat: (model_name, prompt, params) =>
+    api.post('/chat', { model_name, prompt, ...params }, { responseType: 'text' }),
+};
+
+// Studio API (MODÜL E)
+export const studioApi = {
+  methods: () => api.get('/studio/methods'),
+  devices: () => api.get('/studio/devices'),
+  quantize: (model_path, output_name, method, opts = {}) =>
+    api.post('/studio/quantize', { model_path, output_name, method, ...opts }),
+  bench: (model_path, n_threads = 8, n_prompt = 128, n_gen = 128, n_gpu_layers = 99, repetitions = 1) =>
+    api.post('/studio/bench', { model_path, n_threads, n_prompt, n_gen, n_gpu_layers, repetitions }),
+  jobs: () => api.get('/studio/jobs'),
+  job: (id, lines = 200) => api.get(`/studio/jobs/${id}`, { params: { lines } }),
+  cancelJob: (id) => api.post(`/studio/jobs/${id}/cancel`),
+};
+
+// Arena API (MODÜL C)
+export const arenaApi = {
+  compare: (payload) => api.post('/arena/compare', payload),
+  similarity: (text_a, text_b) => api.get('/arena/similarity', { params: { text_a, text_b } }),
+};
+
+export default api;

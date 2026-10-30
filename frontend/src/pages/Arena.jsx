@@ -1,0 +1,296 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Swords,
+  Play,
+  Loader2,
+  Zap,
+  Timer,
+  Gauge,
+  GitCompareArrows,
+  AlertTriangle,
+} from 'lucide-react';
+import { modelsApi, runnerApi, arenaApi } from '@/lib/api';
+import { useModelStore } from '@/store';
+
+function finishLabel(reason) {
+  if (!reason) return '—';
+  if (reason === 'length') return 'token limiti';
+  if (reason === 'stop') return 'tamamlandı';
+  return reason;
+}
+
+function Metric({ label, value, hint }) {
+  return (
+    <div className="border p-2 rounded bg-muted">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="font-mono font-bold">{value}</div>
+      {hint && <div className="text-[10px] text-muted-foreground">{hint}</div>}
+    </div>
+  );
+}
+
+function Side({ title, model, setModel, models, output, stats, accent }) {
+  return (
+    <div className="border p-4 rounded-lg bg-card flex flex-col">
+      <div className="flex items-center justify-between mb-3">
+        <h3 className="font-semibold">{title}</h3>
+        {stats && (
+          <span className={`text-xs px-2 py-0.5 rounded ${accent}`}>
+            {stats.tokens_per_s ? `${stats.tokens_per_s} tok/s` : '—'}
+          </span>
+        )}
+      </div>
+
+      <select
+        value={model}
+        onChange={(e) => setModel(e.target.value)}
+        className="w-full bg-background border rounded px-2 py-1.5 text-sm mb-3"
+      >
+        <option value="">— model seç —</option>
+        {models.map((m) => (
+          <option key={m} value={m}>{m}</option>
+        ))}
+      </select>
+
+      <div className="flex-1 min-h-64 border rounded bg-muted/40 p-3 text-sm whitespace-pre-wrap overflow-auto max-h-80">
+        {output || (
+          <span className="text-xs text-muted-foreground">Yanıt burada görünecek</span>
+        )}
+      </div>
+
+      {stats && (
+        <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
+          <div>
+            <div className="text-muted-foreground">token</div>
+            <div className="font-mono">{stats.tokens}</div>
+          </div>
+          <div>
+            <div className="text-muted-foreground">süre</div>
+            <div className="font-mono">{stats.elapsed_s}s</div>
+          </div>
+          <div>
+            <div className="text-muted-foreground">port</div>
+            <div className="font-mono">{stats.port}</div>
+          </div>
+        </div>
+      )}
+      {stats?.is_reasoning && (
+        <div className="mt-2 text-[11px] text-amber-500 flex items-center gap-1">
+          <AlertTriangle className="h-3 w-3" /> Model yanıtı akıl yürütme (reasoning) bloğunda
+          üretti; n_predict değerini artırın.
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Arena() {
+  const availableModels = useModelStore((s) => s.availableModels);
+  const setAvailableModels = useModelStore((s) => s.setAvailableModels);
+
+  const [models, setModels] = useState([]);
+  const [modelA, setModelA] = useState('');
+  const [modelB, setModelB] = useState('');
+  const [prompt, setPrompt] = useState('Bir cümleyle kendini tanıt.');
+  const [nPredict, setNPredict] = useState(256);
+  const [temperature, setTemperature] = useState(0.7);
+  const [nCtx, setNCtx] = useState(2048);
+
+  const [running, setRunning] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+  const timerRef = useRef(null);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await modelsApi.list();
+        const all = res.data || [];
+        // mmproj adaptörleri ve geçersiz/küçük dosyalar sohbet modeli değildir
+        const usable = all
+          .filter((m) => (m.size_bytes ?? 0) > 1_000_000)
+          .filter((m) => !/mmproj/i.test(m.name || ''))
+          .sort((a, b) => (b.size_bytes ?? 0) - (a.size_bytes ?? 0));
+        const list = usable.map((m) => m.name);
+        if (!alive) return;
+        setModels(list);
+        setAvailableModels(all);
+        if (list.length >= 2) {
+          setModelA((prev) => prev || list[0]);
+          setModelB((prev) => prev || list[1]);
+        } else if (list.length === 1) {
+          setModelA((prev) => prev || list[0]);
+        }
+      } catch (e) {
+        if (alive) setError('Model listesi alınamadı: ' + (e.message || e));
+      }
+    })();
+    return () => { alive = false; };
+  }, [setAvailableModels]);
+
+  useEffect(() => () => clearInterval(timerRef.current), []);
+
+  const canRun = useMemo(
+    () => Boolean(modelA && modelB && modelA !== modelB && prompt.trim() && !running),
+    [modelA, modelB, prompt, running],
+  );
+
+  const run = async () => {
+    setRunning(true);
+    setError(null);
+    setResult(null);
+    setElapsed(0);
+    const t0 = Date.now();
+    timerRef.current = setInterval(() => setElapsed((Date.now() - t0) / 1000), 250);
+    try {
+      const res = await arenaApi.compare({
+        model_a: modelA,
+        model_b: modelB,
+        prompt,
+        n_predict: Number(nPredict),
+        temperature: Number(temperature),
+        auto_load: true,
+        params: { n_ctx: Number(nCtx), n_gpu_layers: 99, n_threads: 16 },
+      });
+      setResult(res.data);
+    } catch (e) {
+      setError(e?.response?.data?.detail || e.message || 'Karşılaştırma başarısız');
+    } finally {
+      clearInterval(timerRef.current);
+      setRunning(false);
+    }
+  };
+
+  const loadActive = async () => {
+    try {
+      const res = await runnerApi.listActive();
+      const names = (res.data || []).map((p) => p.model_name);
+      if (names.length) {
+        setModels((prev) => Array.from(new Set([...prev, ...names])));
+        setModelA(names[0]);
+        setModelB(names[1] || names[0]);
+      }
+    } catch { /* yoksay */ }
+  };
+
+  const sim = result?.similarity;
+  const simLabel = sim == null ? '—' : `${(sim * 100).toFixed(1)}%`;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Swords className="h-5 w-5" />
+          <h1 className="text-2xl font-bold">Arena — Yan Yana Karşılaştırma</h1>
+        </div>
+        <button onClick={loadActive} className="text-xs px-3 py-1.5 border rounded hover:bg-accent">
+          Çalışanları getir
+        </button>
+      </div>
+
+      <p className="text-muted-foreground">
+        Aynı prompt iki modele paralel gönderilir; hız, süre ve yanıt benzerliği ölçülür.
+        Yüklü olmayan modeller otomatik başlatılır (ilk turda model yükleme süresi eklenir).
+      </p>
+
+      <div className="border p-4 rounded-lg bg-card space-y-3">
+        <textarea
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          rows={3}
+          className="w-full bg-background border rounded px-3 py-2 text-sm"
+          placeholder="Karşılaştırılacak prompt"
+        />
+        <div className="grid gap-3 sm:grid-cols-4 text-sm">
+          <label className="space-y-1">
+            <span className="text-xs text-muted-foreground">n_predict</span>
+            <input type="number" min={8} max={4096} value={nPredict}
+              onChange={(e) => setNPredict(e.target.value)}
+              className="w-full bg-background border rounded px-2 py-1.5" />
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs text-muted-foreground">temperature</span>
+            <input type="number" step="0.1" min={0} max={2} value={temperature}
+              onChange={(e) => setTemperature(e.target.value)}
+              className="w-full bg-background border rounded px-2 py-1.5" />
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs text-muted-foreground">n_ctx</span>
+            <input type="number" step={512} min={512} max={32768} value={nCtx}
+              onChange={(e) => setNCtx(e.target.value)}
+              className="w-full bg-background border rounded px-2 py-1.5" />
+          </label>
+          <div className="flex items-end">
+            <button
+              onClick={run}
+              disabled={!canRun}
+              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+            >
+              {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+              {running ? `${elapsed.toFixed(0)}s` : 'Karşılaştır'}
+            </button>
+          </div>
+        </div>
+        {modelA && modelB && modelA === modelB && (
+          <div className="text-xs text-amber-500">Aynı modeli kendisiyle karşılaştıramazsınız.</div>
+        )}
+        {error && (
+          <div className="text-xs text-red-500 flex items-center gap-1">
+            <AlertTriangle className="h-3 w-3" /> {String(error)}
+          </div>
+        )}
+      </div>
+
+      <div className="grid gap-6 md:grid-cols-2">
+        <Side
+          title="Sol Yan — A"
+          model={modelA} setModel={setModelA} models={models}
+          output={result?.a?.output} stats={result?.a}
+          accent="bg-sky-500/15 text-sky-400"
+        />
+        <Side
+          title="Sağ Yan — B"
+          model={modelB} setModel={setModelB} models={models}
+          output={result?.b?.output} stats={result?.b}
+          accent="bg-fuchsia-500/15 text-fuchsia-400"
+        />
+      </div>
+
+      <div className="border p-4 rounded-lg bg-card">
+        <h3 className="font-semibold mb-3">Karşılaştırma Metrikleri</h3>
+        <div className="grid gap-2 md:grid-cols-4 text-sm">
+          <Metric
+            label="Benzerlik"
+            value={simLabel}
+            hint={sim == null ? undefined : 'Jaccard + difflib ortalaması'}
+          />
+          <Metric
+            label="Hız (A / B)"
+            value={`${result?.a?.tokens_per_s ?? '—'} / ${result?.b?.tokens_per_s ?? '—'}`}
+            hint="token/s (llama-server timings)"
+          />
+          <Metric
+            label="Prompt hızı (A / B)"
+            value={`${result?.a?.prompt_tokens_per_s ?? '—'} / ${result?.b?.prompt_tokens_per_s ?? '—'}`}
+            hint="token/s"
+          />
+          <Metric
+            label="Kazanan"
+            value={result?.faster ? result.faster.replace(/\.gguf$/, '') : '—'}
+            hint={result?.speedup ? `${result.speedup}× hızlı` : undefined}
+          />
+        </div>
+        {result && (
+          <div className="mt-3 flex flex-wrap gap-4 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1"><Zap className="h-3 w-3" /> A: {result.a?.elapsed_s}s / B: {result.b?.elapsed_s}s</span>
+            <span className="inline-flex items-center gap-1"><Timer className="h-3 w-3" /> A: {result.a?.tokens} tok / B: {result.b?.tokens} tok</span>
+            <span className="inline-flex items-center gap-1"><Gauge className="h-3 w-3" /> port A:{result.a?.port} B:{result.b?.port}</span>
+            <span className="inline-flex items-center gap-1"><GitCompareArrows className="h-3 w-3" /> bitiş: {finishLabel(result.a?.finish_reason)} / {finishLabel(result.b?.finish_reason)}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

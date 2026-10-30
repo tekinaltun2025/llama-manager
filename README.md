@@ -1,0 +1,162 @@
+# llama manager
+
+A web studio and process orchestrator for **llama.cpp** — run, compare, quantize and chat with
+GGUF models, each in its own `llama-server` process on its own port.
+
+**Türkçe doküman: [README.tr.md](README.tr.md)**
+
+```
+┌──────────────┐   HTTP/SSE/WS    ┌───────────────┐   spawn / kill   ┌──────────────────┐
+│ React + Vite │ ───────────────► │ FastAPI       │ ───────────────► │ llama-server :9001│
+│  (SPA)       │ ◄─────────────── │ orchestrator  │ ◄─────────────── │ llama-server :9002│
+└──────────────┘  telemetry/logs  └───────────────┘   OpenAI /v1     │ llama-server :900N│
+                                                                      └──────────────────┘
+```
+
+## Why
+
+`llama.cpp` ships excellent binaries and a bare web UI per process. What it does not ship is a
+control plane: which models are loaded, on which port, with which flags, how fast they run side by
+side, and what the machine is doing while they run. **llama manager** is that control plane — one
+page for the whole box, no Ollama, no re-packaging of inference.
+
+## Features
+
+| Area | What you get |
+|---|---|
+| **Runner Control** | Start/stop/restart any `.gguf` with full flag control (`n_ctx`, `n_gpu_layers`, `n_batch`, flash-attn, mlock, mmproj, LoRA…), command preview before launch, saved launch presets |
+| **GGUF Hub** | Browse local models with metadata, search Hugging Face, download single or sharded GGUF with progress/pause/cancel |
+| **GGUF Inspector** | Reads the binary header directly: architecture, layer count, context length, embeddings, rope, tokenizer, Jinja chat template |
+| **Playground** | Streaming chat (SSE) against any loaded model, reasoning (`reasoning_content`) in a collapsible panel, per-request sampling, thinking on/off |
+| **Arena** | Same prompt to two models in parallel — tokens/s, prompt tokens/s, elapsed time, answer similarity, speedup winner |
+| **Parameter Studio** | Launch-flag presets saved server-side and applied with one click |
+| **Quantize & Bench** | `llama-quantize` jobs and `llama-bench` runs as background jobs with live output, cancel, device list |
+| **Telemetry** | CPU, RAM, GPU util/temperature and VRAM (or UMA/GTT on APUs) over WebSocket |
+| **Live terminal** | `llama-server` stdout/stderr streamed into a drawer, per process |
+
+## Requirements
+
+- Linux (tested on Ubuntu, AMD APU / Vulkan; ROCm and CUDA builds work the same way)
+- **llama.cpp built with a GPU backend** — `llama-server`, `llama-quantize`, `llama-bench`.
+  A distro package (`/usr/bin/llama-server`) is usually **CPU-only**: `--n-gpu-layers` is silently
+  ignored and you get ~5 tok/s instead of ~30 on a 9B Q4 model.
+- Python 3.10+ and Node.js 18+
+- GGUF model files (nothing is downloaded automatically)
+
+### Building llama.cpp with Vulkan
+
+```bash
+git clone https://github.com/ggml-org/llama.cpp ~/llama-cpp-src
+cd ~/llama-cpp-src
+cmake -B build-vulkan -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-vulkan -j$(nproc) --target llama-server llama-quantize llama-bench
+```
+
+`backend/app/config.py` looks for the binaries in this order:
+`~/llama-cpp-src/build-vulkan/bin` → `build-rocm/bin` → `build/bin` → `/usr/local/bin` → `PATH`.
+Override with `LLAMA_SERVER_PATH` / `LLAMA_QUANTIZE_PATH` / `LLAMA_BENCH_PATH` in `backend/.env`.
+
+## Quick start
+
+```bash
+git clone https://github.com/<you>/llama-manager.git
+cd llama-manager
+
+# put your models here (or set MODELS_DIR)
+mkdir -p models && cp ~/Downloads/*.gguf models/
+
+./start.sh
+```
+
+Open **http://127.0.0.1:8001** — the backend serves the built UI on the same port, so there is no
+second server and no CORS to configure.
+
+| Command | What it does |
+|---|---|
+| `./start.sh` | Build the UI if `dist/` is missing or stale, then serve everything on `:8001` |
+| `./start.sh --dev` | Backend on `:8001` + Vite dev server on `:5173` (HMR, proxied `/api` and `/ws`) |
+| `./start.sh --build` | Only rebuild the frontend |
+| `PORT=8080 ./start.sh` | Use another port |
+| `Ctrl+C` | Stops the backend and every `llama-server` it started |
+
+The script creates `backend/venv` and installs `frontend/node_modules` on first run.
+
+### Manual run
+
+```bash
+cd backend && python3 -m venv venv && ./venv/bin/pip install -r requirements.txt
+./venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8001
+# in another shell, only for development:
+cd frontend && npm install && npm run dev
+```
+
+## Configuration
+
+Copy `backend/.env.example` to `backend/.env` and edit:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MODELS_DIR` | `<repo>/models` | Where `.gguf` files live |
+| `LLAMA_SERVER_PATH` | auto-detected | `llama-server` binary |
+| `LLAMA_QUANTIZE_PATH` | auto-detected | `llama-quantize` binary |
+| `LLAMA_BENCH_PATH` | auto-detected | `llama-bench` binary |
+| `LLAMA_SERVER_PORT_START` | `9001` | First port handed to a model process |
+| `PORT` | `8001` | Backend/UI port |
+| `TELEMETRY_INTERVAL` | `5` | Telemetry sampling, seconds |
+
+Current values are surfaced to the UI at `GET /api/config` (see the Settings page).
+
+## How it works
+
+`ProcessManager` (backend) owns the lifecycle: it allocates a free port, builds the `llama-server`
+command from the requested flags, spawns it with `asyncio`, tails its log into a ring buffer and
+exposes it over WebSocket. Models are addressed by filename; the port is an implementation detail
+but is shown everywhere so you can hit `llama-server` directly if you want.
+
+Flags differ between llama.cpp releases (`--no-mmap` became `--load-mode none` in newer builds).
+The manager reads `llama-server --help` once, caches it, and emits the variant your build accepts.
+
+When the orchestrator restarts, `adopt_existing()` scans the port range, reads each process's
+command line and re-registers still-running servers — models survive a backend reload.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and data flow.
+
+## API at a glance
+
+All endpoints are under `/api`. Interactive docs: `http://127.0.0.1:8001/docs`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/health`, `/api/config` | Liveness, effective configuration |
+| `GET` | `/api/gguf/models` | Local GGUF files (+ metadata) |
+| `POST` | `/api/gguf/hf/search` | Search Hugging Face for GGUF repos |
+| `POST` | `/api/gguf/download` | Queue a download (pause/cancel available) |
+| `GET` | `/api/gguf/metadata/{file}` | Header metadata + chat template |
+| `POST` | `/api/runner/load` | Start a model |
+| `POST` | `/api/runner/preview` | Build the command without running it |
+| `POST` | `/api/runner/unload/{model}`, `/restart/{model}` | Stop / restart |
+| `GET` | `/api/runner/active`, `/logs/{model}` | Running processes, captured log |
+| `GET/POST/DELETE` | `/api/runner/presets…` | Launch presets |
+| `POST` | `/api/chat/` | SSE chat (OpenAI-shaped messages, `think` toggle) |
+| `POST` | `/api/arena/compare` | Parallel A/B comparison with metrics |
+| `POST` | `/api/studio/quantize`, `/bench` | Quantize / benchmark jobs |
+| `GET` | `/api/studio/jobs`, `/devices`, `/methods` | Job state, GPU devices, quant methods |
+| `GET` | `/api/hardware/metrics` | One-shot telemetry snapshot |
+| `WS` | `/ws/hardware`, `/ws/logs/{model}` | Telemetry stream, process log stream |
+
+## Notes and limits
+
+- **Reasoning models** (Qwen3.x, DeepSeek-R1 distills…): the answer lands in `reasoning_content`,
+  not `content`. Playground shows it in a collapsible block; uncheck *Düşünme modu* to disable
+  `enable_thinking` for short answers, or raise `n_predict` — thinking counts toward it.
+- **APUs**: there is no dedicated VRAM; memory comes from GTT. Telemetry reports `UMA` and GTT usage
+  instead of a VRAM percentage.
+- **One process per model** is deliberate: it isolates crashes and lets you A/B two
+  quantizations at the same time. It also means each model costs its own memory — watch the
+  telemetry panel before loading a third.
+- **Docker** is not supported yet; GPU pass-through + host networking made the scaffolded compose
+  file misleading, so it was removed.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -1,0 +1,60 @@
+from pydantic_settings import BaseSettings
+import os
+
+
+def _resolve_llama_bin(name: str) -> str:
+    """llama.cpp ikilisini bulur; GPU destekli derlemeyi sistemdeki CPU-only
+    pakete tercih eder. Debian/Ubuntu'nun /usr/bin/llama-server paketi GPU
+    backend'i içermez ve "--gpu-layers yok sayıldı" uyarısı verir.
+    """
+    candidates = [
+        os.path.expanduser("~/llama-cpp-src/build-vulkan/bin"),
+        os.path.expanduser("~/llama-cpp-src/build-rocm/bin"),
+        os.path.expanduser("~/llama-cpp-src/build/bin"),
+        "/usr/local/bin",
+    ]
+    for directory in candidates:
+        path = os.path.join(directory, name)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return name  # PATH'e bırak
+
+
+class Settings(BaseSettings):
+    # Application
+    APP_NAME: str = "llama manager"
+    APP_VERSION: str = "1.0.0"
+    DEBUG: bool = True
+    
+    # Backend Server
+    HOST: str = "0.0.0.0"
+    PORT: int = 8001
+    
+    # Llama Server Manager
+    # Model dosyalarının bulunduğu mutlak yol
+    MODELS_DIR: str = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "../../models")
+    )
+    LLAMA_SERVER_PATH: str = _resolve_llama_bin("llama-server")
+    LLAMA_QUANTIZE_PATH: str = _resolve_llama_bin("llama-quantize")
+    LLAMA_BENCH_PATH: str = _resolve_llama_bin("llama-bench")
+    LLAMA_SERVER_HOST: str = "127.0.0.1"
+    LLAMA_SERVER_PORT_START: int = 9001  # 8081'de zaten çalışan bir llama-server olduğu için 9001'den başlıyoruz
+    
+    # Hardware Monitoring
+    TELEMETRY_INTERVAL: int = 5  # seconds
+    
+    # CORS
+    CORS_ORIGINS: list[str] = [
+        "http://localhost:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:3000",
+    ]
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = True
+
+
+settings = Settings()

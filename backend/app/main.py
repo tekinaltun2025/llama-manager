@@ -1,0 +1,109 @@
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from contextlib import asynccontextmanager
+import asyncio
+import os
+
+from app.config import settings
+from app.api import models, runner, chat, websockets, hardware, gguf, arena, studio
+from app.services.process_manager import process_manager
+from app.services.websocket_manager import connection_manager
+from app.services.hardware_monitor import hardware_monitor # Bu dosyayı önceki projeden alacağız
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}")
+    print(f"Models directory: {settings.MODELS_DIR}")
+    
+    # Callback for process manager to update clients via WebSocket
+    async def process_update_callback(processes):
+        await connection_manager.broadcast(
+            "processes",
+            {"type": "process_list", "data": [p.model_dump(exclude={'log_file'}) for p in processes]}
+        )
+    process_manager.register_callback(process_update_callback)
+
+    # Önceki oturumdan kalan llama-server süreçlerini devral (port çakışmasını önler)
+    adopted = await process_manager.adopt_existing()
+    if adopted:
+        print(f"Devralınan süreçler: {', '.join(adopted)}")
+
+    yield
+    
+    print("Shutting down... Terminating all model processes.")
+    active_models = list(process_manager.active_processes.keys())
+    for model_name in active_models:
+        await process_manager.unload_model(model_name)
+
+app = FastAPI(title=settings.APP_NAME, version=settings.APP_VERSION, lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# API Routers
+app.include_router(models.router)
+app.include_router(runner.router)
+app.include_router(chat.router)
+app.include_router(websockets.router)
+app.include_router(hardware.router)
+app.include_router(gguf.router)
+app.include_router(arena.router)
+app.include_router(studio.router)
+
+@app.get("/api/health")
+async def health():
+    return {"app": settings.APP_NAME, "status": "online", "version": settings.APP_VERSION}
+
+
+@app.get("/api/config")
+async def config():
+    """Çalışan yapılandırmayı arayüze bildirir (Ayarlar sayfası bunu okur).
+
+    Değerler ortam değişkenleriyle (.env) ezilebilir; arayüzde sabit yol
+    göstermek yerine tek kaynak burasıdır.
+    """
+    return {
+        "app_name": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+        "models_dir": settings.MODELS_DIR,
+        "llama_server_path": settings.LLAMA_SERVER_PATH,
+        "llama_quantize_path": settings.LLAMA_QUANTIZE_PATH,
+        "llama_bench_path": settings.LLAMA_BENCH_PATH,
+        "llama_server_host": settings.LLAMA_SERVER_HOST,
+        "server_port_start": settings.LLAMA_SERVER_PORT_START,
+        "backend_port": settings.PORT,
+        "telemetry_interval": settings.TELEMETRY_INTERVAL,
+    }
+
+
+# --- Üretim derlemesi (frontend/dist) varsa tek porttan servis edilir ---
+DIST_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "dist")
+)
+
+if os.path.isdir(DIST_DIR):
+    assets_dir = os.path.join(DIST_DIR, "assets")
+    if os.path.isdir(assets_dir):
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa_fallback(full_path: str):
+        """SPA yönlendirmesi: bilinmeyen yollar index.html'e düşer."""
+        if full_path.startswith(("api/", "ws/")):
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = os.path.join(DIST_DIR, full_path)
+        if full_path and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        return FileResponse(os.path.join(DIST_DIR, "index.html"))
+else:
+
+    @app.get("/")
+    async def root():
+        return {"app": settings.APP_NAME, "status": "online"}

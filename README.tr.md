@@ -1,0 +1,164 @@
+# llama manager
+
+**llama.cpp** için web stüdyosu ve süreç orkestratörü — her GGUF modelini kendi `llama-server`
+sürecinde, kendi portunda çalıştırın; yan yana karşılaştırın, niceleyin (quantize) ve sohbet edin.
+
+**English docs: [README.md](README.md)**
+
+```
+┌──────────────┐   HTTP/SSE/WS    ┌───────────────┐   başlat / durdur  ┌───────────────────┐
+│ React + Vite │ ───────────────► │ FastAPI       │ ─────────────────► │ llama-server :9001 │
+│  (SPA)       │ ◄─────────────── │ orkestratör   │ ◄───────────────── │ llama-server :9002 │
+└──────────────┘  telemetri/log   └───────────────┘   OpenAI /v1      │ llama-server :900N │
+                                                                       └───────────────────┘
+```
+
+## Neden
+
+`llama.cpp` çok iyi ikililer ve süreç başına bir web arayüzü verir; vermediği şey **kontrol
+katmanıdır**: hangi model yüklü, hangi portta, hangi bayraklarla, ne kadar hızlı ve makine bu sırada
+ne yapıyor? **llama manager** tam olarak bu katmandır — tek sayfada bütün makine. Ollama yok,
+çıkarım yeniden paketlenmiyor.
+
+## Özellikler
+
+| Bölüm | Ne sunar |
+|---|---|
+| **Runner Control** | Herhangi bir `.gguf` dosyasını tüm bayraklarla başlat/durdur/yeniden başlat (`n_ctx`, `n_gpu_layers`, `n_batch`, flash-attn, mlock, mmproj, LoRA…), başlatmadan önce komut önizlemesi, kayıtlı başlatma presetleri |
+| **GGUF Hub** | Yerel modelleri meta verileriyle listeler, Hugging Face'te arar, tek/parçalı GGUF indirir (ilerleme, duraklat, iptal) |
+| **GGUF Denetçisi** | Dosyanın ikili başlığını doğrudan okur: mimari, katman sayısı, bağlam, embedding, rope, tokenizer, Jinja sohbet şablonu |
+| **Playground** | Yüklü herhangi bir modelle akışlı sohbet (SSE), `reasoning_content` için açılır panel, istek başına örnekleme, düşünme aç/kapa |
+| **Arena** | Aynı istemi iki modele paralel gönderir — token/s, istem token/s, süre, yanıt benzerliği, hız farkı ve kazanan |
+| **Parameter Studio** | Sunucuda saklanan başlatma bayrağı presetleri, tek tıkla uygulama |
+| **Quantize & Bench** | `llama-quantize` ve `llama-bench` işleri arka planda, canlı çıktı, iptal, aygıt listesi |
+| **Telemetri** | WebSocket üzerinden CPU, RAM, GPU kullanımı/sıcaklığı ve VRAM (APU'da UMA/GTT) |
+| **Canlı terminal** | `llama-server` çıktısı süreç bazında çekmecede akar |
+
+## Gereksinimler
+
+- Linux (Ubuntu, AMD APU / Vulkan üzerinde test edildi; ROCm ve CUDA derlemeleri de aynı şekilde çalışır)
+- **GPU destekli llama.cpp derlemesi** — `llama-server`, `llama-quantize`, `llama-bench`.
+  Dağıtım paketi (`/usr/bin/llama-server`) genelde **CPU-only**'dir: `--n-gpu-layers` sessizce
+  yok sayılır ve 9B Q4 modelde ~30 token/s yerine ~5 token/s alırsınız.
+- Python 3.10+ ve Node.js 18+
+- GGUF model dosyaları (hiçbir şey otomatik indirilmez)
+
+### llama.cpp'yi Vulkan ile derlemek
+
+```bash
+git clone https://github.com/ggml-org/llama.cpp ~/llama-cpp-src
+cd ~/llama-cpp-src
+cmake -B build-vulkan -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-vulkan -j$(nproc) --target llama-server llama-quantize llama-bench
+```
+
+`backend/app/config.py` ikilileri şu sırayla arar:
+`~/llama-cpp-src/build-vulkan/bin` → `build-rocm/bin` → `build/bin` → `/usr/local/bin` → `PATH`.
+`backend/.env` içinde `LLAMA_SERVER_PATH` / `LLAMA_QUANTIZE_PATH` / `LLAMA_BENCH_PATH` ile sabitleyin.
+
+## Hızlı başlangıç
+
+```bash
+git clone https://github.com/<kullanici>/llama-manager.git
+cd llama-manager
+
+# modelleri buraya koyun (veya MODELS_DIR ayarlayın)
+mkdir -p models && cp ~/Downloads/*.gguf models/
+
+./start.sh
+```
+
+**http://127.0.0.1:8001** adresini açın — backend derlenmiş arayüzü aynı porttan servis eder;
+ikinci sunucu ve CORS ayarı yok.
+
+| Komut | Ne yapar |
+|---|---|
+| `./start.sh` | `dist/` yoksa/eskiyse arayüzü derler, her şeyi `:8001` üzerinden sunar |
+| `./start.sh --dev` | Backend `:8001` + Vite geliştirme sunucusu `:5173` (HMR, `/api` ve `/ws` proxy'li) |
+| `./start.sh --build` | Yalnızca arayüzü yeniden derler |
+| `PORT=8080 ./start.sh` | Başka port kullanır |
+| `Ctrl+C` | Backend'i ve başlattığı tüm `llama-server` süreçlerini kapatır |
+
+İlk çalıştırmada `backend/venv` oluşturulur ve `frontend/node_modules` kurulur.
+
+### Elle çalıştırma
+
+```bash
+cd backend && python3 -m venv venv && ./venv/bin/pip install -r requirements.txt
+./venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8001
+# yalnızca geliştirme için, başka bir kabukta:
+cd frontend && npm install && npm run dev
+```
+
+## Yapılandırma
+
+`backend/.env.example` dosyasını `backend/.env` olarak kopyalayıp düzenleyin:
+
+| Değişken | Varsayılan | Anlamı |
+|---|---|---|
+| `MODELS_DIR` | `<repo>/models` | `.gguf` dosyalarının yeri |
+| `LLAMA_SERVER_PATH` | otomatik | `llama-server` ikilisi |
+| `LLAMA_QUANTIZE_PATH` | otomatik | `llama-quantize` ikilisi |
+| `LLAMA_BENCH_PATH` | otomatik | `llama-bench` ikilisi |
+| `LLAMA_SERVER_PORT_START` | `9001` | Model süreçlerine verilen ilk port |
+| `PORT` | `8001` | Backend/arayüz portu |
+| `TELEMETRY_INTERVAL` | `5` | Telemetri örnekleme aralığı (saniye) |
+
+Etkin değerler arayüze `GET /api/config` ile bildirilir (Ayarlar sayfası).
+
+## Nasıl çalışır
+
+Backend'deki `ProcessManager` yaşam döngüsünü yönetir: boş bir port bulur, istenen bayraklardan
+`llama-server` komutunu kurar, `asyncio` ile başlatır, günlüğünü halka tampona (ring buffer) akıtır ve
+WebSocket'ten yayınlar. Modeller dosya adıyla adreslenir; port bir ayrıntıdır ama her yerde
+gösterilir — isterseniz `llama-server`'a doğrudan da istek atabilirsiniz.
+
+Bayraklar sürümden sürüme değişir (`--no-mmap` yeni derlemelerde `--load-mode none` oldu). Yönetici
+`llama-server --help` çıktısını bir kez okuyup önbelleğe alır ve sizin derlemenizin kabul ettiği
+varyantı üretir.
+
+Orkestratör yeniden başladığında `adopt_existing()` port aralığını tarar, her sürecin komut satırını
+okur ve hâlâ çalışan sunucuları yeniden kaydeder — modeller backend yeniden yüklenirken ayakta kalır.
+
+Modül haritası ve veri akışı için [ARCHITECTURE.tr.md](ARCHITECTURE.tr.md).
+
+## API özeti
+
+Tüm uçlar `/api` altındadır. Etkileşimli doküman: `http://127.0.0.1:8001/docs`.
+
+| Yöntem | Yol | Amaç |
+|---|---|---|
+| `GET` | `/api/health`, `/api/config` | Sağlık, etkin yapılandırma |
+| `GET` | `/api/gguf/models` | Yerel GGUF dosyaları (+ meta veri) |
+| `POST` | `/api/gguf/hf/search` | Hugging Face'te GGUF deposu arar |
+| `POST` | `/api/gguf/download` | İndirme kuyruğu (duraklat/iptal) |
+| `GET` | `/api/gguf/metadata/{dosya}` | Başlık meta verisi + sohbet şablonu |
+| `POST` | `/api/runner/load` | Modeli başlatır |
+| `POST` | `/api/runner/preview` | Komutu çalıştırmadan kurar |
+| `POST` | `/api/runner/unload/{model}`, `/restart/{model}` | Durdur / yeniden başlat |
+| `GET` | `/api/runner/active`, `/logs/{model}` | Çalışan süreçler, yakalanan günlük |
+| `GET/POST/DELETE` | `/api/runner/presets…` | Başlatma presetleri |
+| `POST` | `/api/chat/` | SSE sohbet (OpenAI biçimli mesajlar, `think` anahtarı) |
+| `POST` | `/api/arena/compare` | Metriklerle paralel A/B karşılaştırma |
+| `POST` | `/api/studio/quantize`, `/bench` | Quantize / benchmark işleri |
+| `GET` | `/api/studio/jobs`, `/devices`, `/methods` | İş durumu, GPU aygıtları, quant yöntemleri |
+| `GET` | `/api/hardware/metrics` | Tek seferlik telemetri |
+| `WS` | `/ws/hardware`, `/ws/logs/{model}` | Telemetri akışı, süreç günlüğü |
+
+## Notlar ve sınırlar
+
+- **Düşünen modeller** (Qwen3.x, DeepSeek-R1 damıtmaları…): yanıt `content` yerine
+  `reasoning_content` alanına düşer. Playground bunu açılır panelde gösterir; kısa yanıtlar için
+  *Düşünme modu* kutusunu kaldırın (`enable_thinking` kapanır) veya `n_predict` değerini artırın —
+  düşünme de bu bütçeden yer.
+- **APU'lar**: ayrı VRAM yoktur; bellek GTT'den gelir. Telemetri VRAM yüzdesi yerine `UMA` ve GTT
+  kullanımını gösterir.
+- **Model başına tek süreç** bilinçli bir tercihtir: çökmeleri izole eder, iki niceleme seviyesini
+  aynı anda karşılaştırmanızı sağlar. Bedeli, her modelin kendi belleğini istemesidir — üçüncü modeli
+  yüklemeden önce telemetri panelini izleyin.
+- **Docker** henüz desteklenmiyor; GPU geçişi + host ağı gerektirdiği için iskelet `docker-compose.yml`
+  yanıltıcıydı ve kaldırıldı.
+
+## Lisans
+
+MIT — bkz. [LICENSE](LICENSE).
