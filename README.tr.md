@@ -5,6 +5,10 @@ sürecinde, kendi portunda çalıştırın; yan yana karşılaştırın, niceley
 
 **English docs: [README.md](README.md)**
 
+| Runner Control | Playground |
+|---|---|
+| ![Runner Control](docs/runner.png) | ![Playground](docs/playground.png) |
+
 ```
 ┌──────────────┐   HTTP/SSE/WS    ┌───────────────┐   başlat / durdur  ┌───────────────────┐
 │ React + Vite │ ───────────────► │ FastAPI       │ ─────────────────► │ llama-server :9001 │

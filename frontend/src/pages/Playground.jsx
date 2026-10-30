@@ -185,8 +185,9 @@ export default function Playground() {
         const next = [...prev];
         next[next.length - 1] = {
           role: 'assistant',
-          content: acc || (thinking ? '' : '(boş yanıt)'),
-          reasoning: thinking,
+          // Düşünme izi akümülatörden gelir; `thinking` onay kutusunun durumu.
+          content: acc || (thoughtAcc ? '' : '(boş yanıt)'),
+          reasoning: thoughtAcc,
           stats: `${tokens} token · ${tps} t/s · ${secs.toFixed(1)}s`,
         };
         return next;

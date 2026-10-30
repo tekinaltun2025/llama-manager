@@ -5,6 +5,10 @@ GGUF models, each in its own `llama-server` process on its own port.
 
 **Türkçe doküman: [README.tr.md](README.tr.md)**
 
+| Runner Control | Playground |
+|---|---|
+| ![Runner Control](docs/runner.png) | ![Playground](docs/playground.png) |
+
 ```
 ┌──────────────┐   HTTP/SSE/WS    ┌───────────────┐   spawn / kill   ┌──────────────────┐
 │ React + Vite │ ───────────────► │ FastAPI       │ ───────────────► │ llama-server :9001│
