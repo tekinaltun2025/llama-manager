@@ -161,6 +161,12 @@ All endpoints are under `/api`. Interactive docs: `http://127.0.0.1:8001/docs`.
 - **Docker** is not supported yet; GPU pass-through + host networking made the scaffolded compose
   file misleading, so it was removed.
 
+## ⭐ Support the project
+
+If this project saved you time, a **star** helps other people find it. It takes one click, and it is the clearest signal I get that this is worth maintaining.
+
+[![GitHub stars](https://img.shields.io/github/stars/tekinaltun2025/llama-manager?style=social)](https://github.com/tekinaltun2025/llama-manager/stargazers)
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
